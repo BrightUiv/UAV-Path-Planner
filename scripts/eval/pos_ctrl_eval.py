@@ -1,16 +1,19 @@
 
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../..'))
 
 import shutil
-import os
 import yaml
 import torch
 import time
 from datetime import datetime
 import genesis as gs
 import warp as wp
-from env.genesis_env import Genesis_env
-from flight.mavlink_sim import start_mavlink_receive_thread
+from genesis_drones.env.genesis_env import Genesis_env
+from genesis_drones.flight.mavlink_sim import start_mavlink_receive_thread
 
+# 在指定范围内生成随机目标位置
 def gs_rand_float(lower, upper, device="cuda"):
     shape = lower.shape  # scalar
     return (upper - lower) * torch.rand(size=shape, device=device) + lower
@@ -22,6 +25,7 @@ def main():
     gs.init(logging_level="warning")
     num_envs = 1
     command_buf = torch.zeros((num_envs, 4), device="cuda", dtype=gs.tc_float)
+    
     def update_commands(cur_pos, envs_idx=None):
         if envs_idx is None:
             idx = torch.arange(num_envs, "cuda")
@@ -31,10 +35,11 @@ def main():
         command_buf[idx, 1] = gs_rand_float(cur_pos[idx, 1]-0.5, cur_pos[idx, 1]+0.5)
         command_buf[idx, 2] = gs_rand_float(torch.clamp(cur_pos[idx, 2]-0.2, min=0.3, max=2.0), cur_pos[idx, 2]+0.2)
 
-    
+
+
     def at_target(cur_pos):
         cur_pos_error = cur_pos - command_buf[:, :3]
-        at_target = ((torch.norm(cur_pos_error, dim=1) < 0.1).nonzero(as_tuple=False).flatten())
+        at_target = ((torch.norm(cur_pos_error, dim=1) < 0.1).nonzeroji (as_tuple=False).flatten())
         return at_target
 
     with open("config/pos_ctrl_eval/genesis_env.yaml", "r") as file:
@@ -60,9 +65,10 @@ def main():
         genesis_env.target.set_pos(command_buf[:, :3], zero_velocity=True, envs_idx=list(range(num_envs)))
         genesis_env.step(command_buf)
 
+
 if __name__ == "__main__" :
     wp.config.enable_backward_log = True
     main()
 
 
-    
+     
