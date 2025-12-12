@@ -259,7 +259,7 @@ class PIDcontroller:
         self.tpa_rate = 0
         # Reset the RC command values if necessary
         if self.use_rc:
-            self.rc_command = 0
+            self.rc_command = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]  # [roll, pitch, yaw, throttle, mode, arm]
 
 
 

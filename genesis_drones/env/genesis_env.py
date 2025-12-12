@@ -97,8 +97,42 @@ class Genesis_env :
         # add target
         self.set_target_phere_for_vis()
 
+        # TODO:障碍物的位置信息（圆柱体）
+        self.obstacles = []
+        obstacle_positions = [
+            [-2.0, 2.0, 0.5],    # 障碍物1位置
+            [-2.0, 1.0, 0.5],   # 障碍物2位置
+            [-1.0, 3.0, 0.5],   # 障碍物3位置
+            [-1.0, -1.0, 0.5],    # 障碍物4位置
+            [0.0, 4.0, 0.5],   # 障碍物5位置
+            [0.0, 2.0, 0.5],   # 障碍物6位置
+            [0.0, -2.0, 0.5],   # 障碍物5位置
+            [1.0, 1.0, 0.5],   # 障碍物6位置
+            [1.0, 4.0, 0.5],   # 障碍物6位置
+            [1.0, 4.0, 0.5],   # 障碍物6位置
+            [1.0, 4.0, 0.5],   # 障碍物6位置
+            [2.0, 0.0, 0.5],   # 障碍物6位置
+            [2.0, 2.0, 0.5],   # 障碍物6位置
+            [2.0, 4.0, 0.5],   # 障碍物6位置
+            [2.0, -2.0, 0.5],   # 障碍物6位置
+            [2.0, -4.0, 0.5],   # 障碍物6位置
+            [3.0, -2.0, 0.5],   # 障碍物6位置
+
+        ]
+        for pos in obstacle_positions:
+            obstacle = self.scene.add_entity(
+                gs.morphs.Cylinder(
+                    pos=pos,
+                    radius=0.15,            # 半径: 0.15m
+                    height=1.0,             # 高度: 1.0m
+                    fixed=True,             # 固定不动
+                    collision=True,         # 启用碰撞
+                )
+            )
+            self.obstacles.append(obstacle)
+
         # build world
-        self.scene.build(n_envs = self.num_envs)
+        self.scene.build(n_envs=self.num_envs)
 
         # init
         self.drone_init_pos = self.drone.get_pos()

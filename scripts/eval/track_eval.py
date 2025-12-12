@@ -14,13 +14,13 @@ def main():
     max_sim_step = 10000
 
 
-    with open("config/track_rl/genesis_env.yaml", "r") as file:
+    with open("config/track_rl/genesis_env.yaml", "r", encoding="utf-8") as file:
         env_config = yaml.load(file, Loader=yaml.FullLoader)
 
-    with open("config/track_rl/rl_env.yaml", "r") as file:
+    with open("config/track_rl/rl_env.yaml", "r", encoding="utf-8") as file:
         rl_config = yaml.load(file, Loader=yaml.FullLoader)
 
-    with open("config//track_rl/flight.yaml", "r") as file:
+    with open("config/track_rl/flight.yaml", "r", encoding="utf-8") as file:
         flight_config = yaml.load(file, Loader=yaml.FullLoader)
 
     task_config = rl_config["task"]

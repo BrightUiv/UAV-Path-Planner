@@ -35,7 +35,7 @@ task:
     pos_z_range: [0.6, 1.0]              # Z轴范围 (m)
 
   # 观测空间配置
-  num_obs: 23                            # 观测维度: pos*3 + pos_cmd*3 + pos_err*3 + quat*4 + vel*3 + ang_rate*3 + last_action*4
+  num_obs: 23                            # 观测维度: pos*3 + pos_cmd*3 + pos_err*3 + quat*4 + vel*3 + rang_rate*3 + last_action*4
   obs_scales:
     cur_pos_error: 0.3333333333333333    # 位置误差缩放 (1/3.0)
     lin_vel: 0.3333333333333333          # 线速度缩放 (1/3.0)

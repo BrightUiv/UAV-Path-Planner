@@ -43,15 +43,15 @@ def main():
 
     # ========== 加载配置文件 ==========
     # 环境配置：并行数量、仿真参数、可视化设置等
-    with open("config/track_rl/genesis_env.yaml", "r") as file:
+    with open("config/track_rl/genesis_env.yaml", "r", encoding="utf-8") as file:
         env_config = yaml.load(file, Loader=yaml.FullLoader)
 
     # RL配置：观测空间、动作空间、奖励权重、PPO超参数、网络结构等
-    with open("config/track_rl/rl_env.yaml", "r") as file:
+    with open("config/track_rl/rl_env.yaml", "r", encoding="utf-8") as file:
         rl_config = yaml.load(file, Loader=yaml.FullLoader)
 
     # 飞行控制配置：PID参数、电机参数等
-    with open("config/track_rl/flight.yaml", "r") as file:
+    with open("config/track_rl/flight.yaml", "r", encoding="utf-8") as file:
         flight_config = yaml.load(file, Loader=yaml.FullLoader)
 
     # 提取任务配置和训练配置
