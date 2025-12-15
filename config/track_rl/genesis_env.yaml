@@ -15,11 +15,11 @@ cam_pos: [0.02, 0.0, 0.04]                # 相机相对机体的安装位置(�
 cam_res: [64, 48]                         # 相机分辨率 [宽度, 高度]
 
 # 无人机初始状态
-drone_init_pos: [0.0, 0.0, 0.5]           # 无人机初始位置 [x, y, z]
-fixed_init_pos: False                      # 是否固定初始位置
-init_x_range: [-0.5, 0.5]                  # 初始X位置随机范围
-init_y_range: [-0.5, 0.5]                  # 初始Y位置随机范围
-init_z_range: [0.3, 0.8]                   # 初始Z位置随机范围
+drone_init_pos: [0.0, 0.0, 1.0]           # 无人机初始位置 [x, y, z] - 简化任务
+fixed_init_pos: True                       # 固定初始位置
+init_x_range: [-0.5, 0.5]                  # 初始X位置随机范围（固定模式下不使用）
+init_y_range: [1.5, 2.5]                   # 初始Y位置随机范围（固定模式下不使用）
+init_z_range: [0.6, 1.0]                   # 初始Z位置随机范围（固定模式下不使用）
 
 # 可视化设置
 viewer_follow_drone: False                # 视角是否跟随无人机

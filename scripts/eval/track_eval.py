@@ -42,7 +42,13 @@ def main():
     )
 
     runner = OnPolicyRunner(track_task, train_config, "", device="cuda:0")
-    runner.load("logs/track_rl/policy_demo/model_500.pt")
+    
+    # ========== 加载训练好的模型 ==========
+    # 修改为你最新训练的模型路径
+    model_path = "logs/track_rl/track_2025-12-12_22-13-19/model_4999.pt"
+    runner.load(model_path)
+    print(f"已加载模型: {model_path}")
+    
     policy = runner.get_inference_policy(device="cuda:0")
     obs = track_task.reset()    # tensordict
 
@@ -50,6 +56,11 @@ def main():
         for step in range(max_sim_step):
             actions = policy(obs)
             obs, rews, dones, infos = track_task.step(actions)
+            
+            # 打印飞行状态（每100步打印一次）
+            if step % 100 == 0:
+                pos = genesis_env.drone.odom.world_pos[0].cpu().numpy()
+                print(f"Step {step}: 位置 x={pos[0]:.2f}, y={pos[1]:.2f}, z={pos[2]:.2f}")
 
 if __name__ == "__main__" :
     main()

@@ -143,23 +143,98 @@ class Track_task(VecEnv):
         crash_reward[self.crash_condition_buf] = 1
         return crash_reward
     
+    def _reward_alive(self):
+        """存活奖励：每一步存活都给予正奖励，鼓励无人机保持飞行"""
+        alive_reward = torch.ones((self.num_envs,), device=self.device, dtype=gs.tc_float)
+        alive_reward[self.crash_condition_buf] = 0  # 坠机时无奖励
+        return alive_reward
+    
+    def _reward_height(self):
+        """高度保持奖励：鼓励无人机保持在目标高度附近"""
+        target_height = 1.0  # 目标高度
+        current_height = self.genesis_env.drone.odom.world_pos[:, 2]
+        height_error = torch.abs(current_height - target_height)
+        height_reward = torch.exp(-2.0 * height_error)  # 指数衰减奖励
+        return height_reward
+    
     def _reward_lazy(self):
         """计算懒惰惩罚，惩罚无人机长时间停留在低空"""
         lazy_reward = torch.zeros((self.num_envs,), device=self.device, dtype=gs.tc_float)
         condition = self.genesis_env.drone.odom.world_pos[:, 2] < 0.1
         lazy_reward[condition] = self.episode_length_buf[condition] / self.max_episode_length
         return -lazy_reward
+
+    def _reward_obstacle(self):
+        """
+        计算避障奖励
+        - 距离障碍物越近，惩罚越大
+        - 碰撞障碍物时给予大惩罚
+        """
+        drone_pos = self.genesis_env.drone.odom.world_pos  # [num_envs, 3]
+        min_dist = self._get_min_obstacle_distance(drone_pos)
+        
+        # 安全距离阈值
+        safe_distance = self.task_config.get("obstacle_safe_distance", 0.5)
+        collision_distance = self.task_config.get("obstacle_collision_distance", 0.2)
+        
+        # 计算避障奖励
+        obstacle_reward = torch.zeros((self.num_envs,), device=self.device, dtype=gs.tc_float)
+        
+        # 接近障碍物时的渐进惩罚
+        close_mask = min_dist < safe_distance
+        obstacle_reward[close_mask] = -(safe_distance - min_dist[close_mask]) / safe_distance
+        
+        # 碰撞惩罚
+        collision_mask = min_dist < collision_distance
+        obstacle_reward[collision_mask] = -1.0
+        
+        return obstacle_reward
+
+    def _get_min_obstacle_distance(self, drone_pos):
+        """
+        计算无人机到最近障碍物的距离
+        
+        Args:
+            drone_pos: 无人机位置 [num_envs, 3]
+        Returns:
+            min_dist: 到最近障碍物的距离 [num_envs]
+        """
+        # 获取障碍物位置列表
+        obstacle_positions = self.task_config.get("obstacle_positions", [])
+        obstacle_radius = self.task_config.get("obstacle_radius", 0.15)
+        
+        if len(obstacle_positions) == 0:
+            # 如果没有配置障碍物，返回大距离
+            return torch.ones((self.num_envs,), device=self.device) * 100.0
+        
+        # 转换为tensor [num_obstacles, 3]
+        obs_pos = torch.tensor(obstacle_positions, device=self.device, dtype=gs.tc_float)
+        
+        # 计算无人机到每个障碍物的水平距离 (只考虑XY平面)
+        # drone_pos: [num_envs, 3], obs_pos: [num_obstacles, 3]
+        drone_xy = drone_pos[:, :2].unsqueeze(1)  # [num_envs, 1, 2]
+        obs_xy = obs_pos[:, :2].unsqueeze(0)       # [1, num_obstacles, 2]
+        
+        # 计算距离并减去障碍物半径
+        distances = torch.norm(drone_xy - obs_xy, dim=2) - obstacle_radius  # [num_envs, num_obstacles]
+        
+        # 取最小距离
+        min_dist, _ = torch.min(distances, dim=1)  # [num_envs]
+        
+        return min_dist
         
     def _resample_commands(self, envs_idx):
         """
-        重新采样目标位置指令
+        设置目标位置指令 - 固定终点模式
         
         Args:
-            envs_idx: 需要重新采样的环境索引
+            envs_idx: 需要设置目标的环境索引
         """
-        self.command_buf[envs_idx, 0] = gs_rand_float(*self.command_cfg["pos_x_range"], (len(envs_idx),), self.device)
-        self.command_buf[envs_idx, 1] = gs_rand_float(*self.command_cfg["pos_y_range"], (len(envs_idx),), self.device)
-        self.command_buf[envs_idx, 2] = gs_rand_float(*self.command_cfg["pos_z_range"], (len(envs_idx),), self.device)
+        # 固定终点: (0, -10, 0.5)
+        goal_pos = self.task_config.get("goal_position", [0.0, -10.0, 0.5])
+        self.command_buf[envs_idx, 0] = goal_pos[0]  # X = 0
+        self.command_buf[envs_idx, 1] = goal_pos[1]  # Y = -10
+        self.command_buf[envs_idx, 2] = goal_pos[2]  # Z = 0.5
 
     def _register_reward_fun(self):
         """注册所有奖励函数并初始化奖励累计器"""

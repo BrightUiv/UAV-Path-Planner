@@ -1,0 +1,778 @@
+--- git status ---
+HEAD detached at v3.1.3
+Changes not staged for commit:
+  (use "git add <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   rsl_rl/algorithms/ppo.py
+	modified:   rsl_rl/modules/actor_critic.py
+	modified:   rsl_rl/modules/actor_critic_recurrent.py
+	modified:   rsl_rl/modules/rnd.py
+	modified:   rsl_rl/modules/student_teacher.py
+	modified:   rsl_rl/modules/student_teacher_recurrent.py
+	modified:   rsl_rl/networks/mlp.py
+
+no changes added to commit (use "git add" and/or "git commit -a") 
+
+
+--- git diff ---
+diff --git a/rsl_rl/algorithms/ppo.py b/rsl_rl/algorithms/ppo.py
+index 1479c06..a11f935 100644
+--- a/rsl_rl/algorithms/ppo.py
++++ b/rsl_rl/algorithms/ppo.py
+@@ -47,6 +47,28 @@ class PPO:
+         # Distributed training parameters
+         multi_gpu_cfg: dict | None = None,
+     ) -> None:
++        """初始化PPO算法。
++
++        Args:
++            policy: Actor-Critic策略网络（支持MLP或RNN）
++            num_learning_epochs: 每次更新的训练轮数
++            num_mini_batches: mini-batch数量
++            clip_param: PPO裁剪参数ε，限制策略更新幅度
++            gamma: 折扣因子
++            lam: GAE的λ参数
++            value_loss_coef: 价值函数损失系数
++            entropy_coef: 熵正则化系数，鼓励探索
++            learning_rate: 学习率
++            max_grad_norm: 梯度裁剪阈值
++            use_clipped_value_loss: 是否对价值函数损失进行裁剪
++            schedule: 学习率调度策略（"adaptive"根据KL散度调整）
++            desired_kl: 目标KL散度
++            device: 计算设备
++            normalize_advantage_per_mini_batch: 是否在每个mini-batch内标准化优势
++            rnd_cfg: RND（随机网络蒸馏）配置，用于内在奖励
++            symmetry_cfg: 对称性增强配置
++            multi_gpu_cfg: 多GPU分布式训练配置
++        """
+         # Device-related parameters
+         self.device = device
+         self.is_multi_gpu = multi_gpu_cfg is not None
+@@ -130,6 +152,15 @@ class PPO:
+         obs: TensorDict,
+         actions_shape: tuple[int] | list[int],
+     ) -> None:
++        """初始化经验回放存储器。
++
++        Args:
++            training_type: 训练类型
++            num_envs: 并行环境数量
++            num_transitions_per_env: 每个环境收集的transition数量
++            obs: 观测样例（用于推断观测空间结构）
++            actions_shape: 动作空间形状
++        """
+         # Create rollout storage
+         self.storage = RolloutStorage(
+             training_type,
+@@ -141,6 +172,14 @@ class PPO:
+         )
+ 
+     def act(self, obs: TensorDict) -> torch.Tensor:
++        """根据当前观测生成动作，并记录transition信息。
++
++        Args:
++            obs: 当前观测
++
++        Returns:
++            actions: 采样的动作
++        """
+         if self.policy.is_recurrent:
+             self.transition.hidden_states = self.policy.get_hidden_states()
+         # Compute the actions and values
+@@ -156,6 +195,16 @@ class PPO:
+     def process_env_step(
+         self, obs: TensorDict, rewards: torch.Tensor, dones: torch.Tensor, extras: dict[str, torch.Tensor]
+     ) -> None:
++        """处理环境step后的反馈，存储transition。
++
++        处理流程：更新归一化器 → 计算内在奖励(RND) → timeout bootstrapping → 存储transition
++
++        Args:
++            obs: 新的观测
++            rewards: 外在奖励
++            dones: 终止标志
++            extras: 额外信息（如time_outs用于bootstrapping）
++        """
+         # Update the normalizers
+         self.policy.update_normalization(obs)
+         if self.rnd:
+@@ -185,6 +234,11 @@ class PPO:
+         self.policy.reset(dones)
+ 
+     def compute_returns(self, obs: TensorDict) -> None:
++        """计算GAE优势估计和回报。
++
++        Args:
++            obs: 最后一步的观测，用于计算bootstrap value
++        """
+         # Compute value for the last step
+         last_values = self.policy.evaluate(obs).detach()
+         self.storage.compute_returns(
+@@ -192,6 +246,19 @@ class PPO:
+         )
+ 
+     def update(self) -> dict[str, float]:
++        """执行PPO策略更新。
++
++        核心流程：
++        1. 遍历mini-batch
++        2. 可选：对称性数据增强
++        3. 计算surrogate loss（PPO-Clip目标）
++        4. 计算value loss（可选裁剪）
++        5. 自适应调整学习率（基于KL散度）
++        6. 梯度裁剪并更新参数
++
++        Returns:
++            loss_dict: 包含各项损失的字典
++        """
+         mean_value_loss = 0
+         mean_surrogate_loss = 0
+         mean_entropy = 0
+@@ -417,7 +484,7 @@ class PPO:
+         return loss_dict
+ 
+     def broadcast_parameters(self) -> None:
+-        """Broadcast model parameters to all GPUs."""
++        """广播模型参数到所有GPU（分布式训练初始化时调用）。"""
+         # Obtain the model parameters on current GPU
+         model_params = [self.policy.state_dict()]
+         if self.rnd:
+@@ -430,10 +497,7 @@ class PPO:
+             self.rnd.predictor.load_state_dict(model_params[1])
+ 
+     def reduce_parameters(self) -> None:
+-        """Collect gradients from all GPUs and average them.
+-
+-        This function is called after the backward pass to synchronize the gradients across all GPUs.
+-        """
++        """收集并平均所有GPU的梯度（分布式训练反向传播后调用）。"""
+         # Create a tensor to store the gradients
+         grads = [param.grad.view(-1) for param in self.policy.parameters() if param.grad is not None]
+         if self.rnd:
+diff --git a/rsl_rl/modules/actor_critic.py b/rsl_rl/modules/actor_critic.py
+index 9f01b2f..41f36ea 100644
+--- a/rsl_rl/modules/actor_critic.py
++++ b/rsl_rl/modules/actor_critic.py
+@@ -32,6 +32,21 @@ class ActorCritic(nn.Module):
+         state_dependent_std: bool = False,
+         **kwargs: dict[str, Any],
+     ) -> None:
++        """初始化MLP版本的Actor-Critic网络。
++
++        Args:
++            obs: 观测样例（用于推断维度）
++            obs_groups: 观测分组字典，指定policy和critic使用的观测
++            num_actions: 动作空间维度
++            actor_obs_normalization: 是否对Actor输入进行归一化
++            critic_obs_normalization: 是否对Critic输入进行归一化
++            actor_hidden_dims: Actor隐藏层维度
++            critic_hidden_dims: Critic隐藏层维度
++            activation: 激活函数类型
++            init_noise_std: 初始动作噪声标准差
++            noise_std_type: 噪声类型（"scalar"或"log"）
++            state_dependent_std: 是否使用状态依赖的标准差
++        """
+         if kwargs:
+             print(
+                 "ActorCritic.__init__ got unexpected arguments, which will be ignored: " + str([key for key in kwargs])
+@@ -104,24 +119,30 @@ class ActorCritic(nn.Module):
+         Normal.set_default_validate_args(False)
+ 
+     def reset(self, dones: torch.Tensor | None = None) -> None:
++        """重置网络状态（MLP版本无需操作）。"""
+         pass
+ 
+     def forward(self) -> NoReturn:
++        """前向传播（未实现，请使用act/evaluate方法）。"""
+         raise NotImplementedError
+ 
+     @property
+     def action_mean(self) -> torch.Tensor:
++        """获取动作分布的均值。"""
+         return self.distribution.mean
+ 
+     @property
+     def action_std(self) -> torch.Tensor:
++        """获取动作分布的标准差。"""
+         return self.distribution.stddev
+ 
+     @property
+     def entropy(self) -> torch.Tensor:
++        """获取动作分布的熵（用于鼓励探索）。"""
+         return self.distribution.entropy().sum(dim=-1)
+ 
+     def _update_distribution(self, obs: TensorDict) -> None:
++        """根据观测更新动作的高斯分布。"""
+         if self.state_dependent_std:
+             # Compute mean and standard deviation
+             mean_and_std = self.actor(obs)
+@@ -146,12 +167,14 @@ class ActorCritic(nn.Module):
+         self.distribution = Normal(mean, std)
+ 
+     def act(self, obs: TensorDict, **kwargs: dict[str, Any]) -> torch.Tensor:
++        """根据观测采样动作（训练时使用）。"""
+         obs = self.get_actor_obs(obs)
+         obs = self.actor_obs_normalizer(obs)
+         self._update_distribution(obs)
+         return self.distribution.sample()
+ 
+     def act_inference(self, obs: TensorDict) -> torch.Tensor:
++        """根据观测输出确定性动作（推理时使用，直接返回均值）。"""
+         obs = self.get_actor_obs(obs)
+         obs = self.actor_obs_normalizer(obs)
+         if self.state_dependent_std:
+@@ -160,22 +183,27 @@ class ActorCritic(nn.Module):
+             return self.actor(obs)
+ 
+     def evaluate(self, obs: TensorDict, **kwargs: dict[str, Any]) -> torch.Tensor:
++        """使用Critic网络评估状态价值V(s)。"""
+         obs = self.get_critic_obs(obs)
+         obs = self.critic_obs_normalizer(obs)
+         return self.critic(obs)
+ 
+     def get_actor_obs(self, obs: TensorDict) -> torch.Tensor:
++        """从观测字典中提取Actor所需的观测并拼接。"""
+         obs_list = [obs[obs_group] for obs_group in self.obs_groups["policy"]]
+         return torch.cat(obs_list, dim=-1)
+ 
+     def get_critic_obs(self, obs: TensorDict) -> torch.Tensor:
++        """从观测字典中提取Critic所需的观测并拼接。"""
+         obs_list = [obs[obs_group] for obs_group in self.obs_groups["critic"]]
+         return torch.cat(obs_list, dim=-1)
+ 
+     def get_actions_log_prob(self, actions: torch.Tensor) -> torch.Tensor:
++        """计算给定动作的对数概率（PPO重要性采样需要）。"""
+         return self.distribution.log_prob(actions).sum(dim=-1)
+ 
+     def update_normalization(self, obs: TensorDict) -> None:
++        """更新观测归一化器的统计量。"""
+         if self.actor_obs_normalization:
+             actor_obs = self.get_actor_obs(obs)
+             self.actor_obs_normalizer.update(actor_obs)
+diff --git a/rsl_rl/modules/actor_critic_recurrent.py b/rsl_rl/modules/actor_critic_recurrent.py
+index 509b682..c02ea01 100644
+--- a/rsl_rl/modules/actor_critic_recurrent.py
++++ b/rsl_rl/modules/actor_critic_recurrent.py
+@@ -36,6 +36,24 @@ class ActorCriticRecurrent(nn.Module):
+         rnn_num_layers: int = 1,
+         **kwargs: dict[str, Any],
+     ) -> None:
++        """初始化RNN版本的Actor-Critic网络（用于部分可观测环境）。
++
++        Args:
++            obs: 观测样例
++            obs_groups: 观测分组字典
++            num_actions: 动作空间维度
++            actor_obs_normalization: 是否对Actor输入归一化
++            critic_obs_normalization: 是否对Critic输入归一化
++            actor_hidden_dims: Actor MLP隐藏层维度
++            critic_hidden_dims: Critic MLP隐藏层维度
++            activation: 激活函数
++            init_noise_std: 初始动作噪声标准差
++            noise_std_type: 噪声类型
++            state_dependent_std: 是否使用状态依赖标准差
++            rnn_type: RNN类型（lstm/gru）
++            rnn_hidden_dim: RNN隐藏层维度
++            rnn_num_layers: RNN层数
++        """
+         if "rnn_hidden_size" in kwargs:
+             warnings.warn(
+                 "The argument `rnn_hidden_size` is deprecated and will be removed in a future version. "
+@@ -121,24 +139,30 @@ class ActorCriticRecurrent(nn.Module):
+ 
+     @property
+     def action_mean(self) -> torch.Tensor:
++        """获取动作分布的均值。"""
+         return self.distribution.mean
+ 
+     @property
+     def action_std(self) -> torch.Tensor:
++        """获取动作分布的标准差。"""
+         return self.distribution.stddev
+ 
+     @property
+     def entropy(self) -> torch.Tensor:
++        """获取动作分布的熵（用于鼓励探索）。"""
+         return self.distribution.entropy().sum(dim=-1)
+ 
+     def reset(self, dones: torch.Tensor | None = None) -> None:
++        """重置RNN隐藏状态（episode结束时调用）。"""
+         self.memory_a.reset(dones)
+         self.memory_c.reset(dones)
+ 
+     def forward(self) -> NoReturn:
++        """前向传播（未实现，请使用act/evaluate方法）。"""
+         raise NotImplementedError
+ 
+     def _update_distribution(self, obs: TensorDict) -> None:
++        """根据RNN输出更新动作的高斯分布。"""
+         if self.state_dependent_std:
+             # Compute mean and standard deviation
+             mean_and_std = self.actor(obs)
+@@ -163,6 +187,7 @@ class ActorCriticRecurrent(nn.Module):
+         self.distribution = Normal(mean, std)
+ 
+     def act(self, obs: TensorDict, masks: torch.Tensor | None = None, hidden_state: HiddenState = None) -> torch.Tensor:
++        """根据观测采样动作（训练时使用，支持序列mask和隐藏状态）。"""
+         obs = self.get_actor_obs(obs)
+         obs = self.actor_obs_normalizer(obs)
+         out_mem = self.memory_a(obs, masks, hidden_state).squeeze(0)
+@@ -170,6 +195,7 @@ class ActorCriticRecurrent(nn.Module):
+         return self.distribution.sample()
+ 
+     def act_inference(self, obs: TensorDict) -> torch.Tensor:
++        """根据观测输出确定性动作（推理时使用）。"""
+         obs = self.get_actor_obs(obs)
+         obs = self.actor_obs_normalizer(obs)
+         out_mem = self.memory_a(obs).squeeze(0)
+@@ -181,26 +207,32 @@ class ActorCriticRecurrent(nn.Module):
+     def evaluate(
+         self, obs: TensorDict, masks: torch.Tensor | None = None, hidden_state: HiddenState = None
+     ) -> torch.Tensor:
++        """使用Critic网络评估状态价值V(s)。"""
+         obs = self.get_critic_obs(obs)
+         obs = self.critic_obs_normalizer(obs)
+         out_mem = self.memory_c(obs, masks, hidden_state).squeeze(0)
+         return self.critic(out_mem)
+ 
+     def get_actor_obs(self, obs: TensorDict) -> torch.Tensor:
++        """从观测字典中提取Actor所需的观测并拼接。"""
+         obs_list = [obs[obs_group] for obs_group in self.obs_groups["policy"]]
+         return torch.cat(obs_list, dim=-1)
+ 
+     def get_critic_obs(self, obs: TensorDict) -> torch.Tensor:
++        """从观测字典中提取Critic所需的观测并拼接。"""
+         obs_list = [obs[obs_group] for obs_group in self.obs_groups["critic"]]
+         return torch.cat(obs_list, dim=-1)
+ 
+     def get_actions_log_prob(self, actions: torch.Tensor) -> torch.Tensor:
++        """计算给定动作的对数概率。"""
+         return self.distribution.log_prob(actions).sum(dim=-1)
+ 
+     def get_hidden_states(self) -> tuple[HiddenState, HiddenState]:
++        """获取Actor和Critic的RNN隐藏状态。"""
+         return self.memory_a.hidden_state, self.memory_c.hidden_state
+ 
+     def update_normalization(self, obs: TensorDict) -> None:
++        """更新观测归一化器的统计量。"""
+         if self.actor_obs_normalization:
+             actor_obs = self.get_actor_obs(obs)
+             self.actor_obs_normalizer.update(actor_obs)
+diff --git a/rsl_rl/modules/rnd.py b/rsl_rl/modules/rnd.py
+index 3b536dc..256a49d 100644
+--- a/rsl_rl/modules/rnd.py
++++ b/rsl_rl/modules/rnd.py
+@@ -115,6 +115,7 @@ class RandomNetworkDistillation(nn.Module):
+         self.target.eval()
+ 
+     def get_intrinsic_reward(self, obs: TensorDict) -> torch.Tensor:
++        """计算内在奖励（预测网络与目标网络输出的差异）。"""
+         # Note: The counter is updated number of env steps per learning iteration
+         self.update_counter += 1
+         # Extract the rnd state from the observation
+@@ -138,9 +139,11 @@ class RandomNetworkDistillation(nn.Module):
+         return intrinsic_reward
+ 
+     def forward(self, *args: Any, **kwargs: dict[str, Any]) -> NoReturn:
++        """前向传播（未实现，请使用get_intrinsic_reward方法）。"""
+         raise RuntimeError("Forward method is not implemented. Use get_intrinsic_reward instead.")
+ 
+     def train(self, mode: bool = True) -> RandomNetworkDistillation:
++        """设置训练模式（仅predictor可训练，target固定）。"""
+         # Set module into training mode
+         self.predictor.train(mode)
+         if self.state_normalization:
+@@ -150,27 +153,33 @@ class RandomNetworkDistillation(nn.Module):
+         return self
+ 
+     def eval(self) -> RandomNetworkDistillation:
++        """设置评估模式。"""
+         return self.train(False)
+ 
+     def get_rnd_state(self, obs: TensorDict) -> torch.Tensor:
++        """从观测中提取RND所需的状态。"""
+         obs_list = [obs[obs_group] for obs_group in self.obs_groups["rnd_state"]]
+         return torch.cat(obs_list, dim=-1)
+ 
+     def update_normalization(self, obs: TensorDict) -> None:
++        """更新状态归一化器的统计量。"""
+         # Normalize the state
+         if self.state_normalization:
+             rnd_state = self.get_rnd_state(obs)
+             self.state_normalizer.update(rnd_state)
+ 
+     def _constant_weight_schedule(self, step: int, **kwargs: dict[str, Any]) -> float:
++        """常数权重调度：权重保持不变。"""
+         return self.initial_weight
+ 
+     def _step_weight_schedule(self, step: int, final_step: int, final_value: float, **kwargs: dict[str, Any]) -> float:
++        """阶跃权重调度：到达final_step后切换到final_value。"""
+         return self.initial_weight if step < final_step else final_value
+ 
+     def _linear_weight_schedule(
+         self, step: int, initial_step: int, final_step: int, final_value: float, **kwargs: dict[str, Any]
+     ) -> float:
++        """线性权重调度：在initial_step到final_step之间线性插值。"""
+         if step < initial_step:
+             return self.initial_weight
+         elif step > final_step:
+diff --git a/rsl_rl/modules/student_teacher.py b/rsl_rl/modules/student_teacher.py
+index 82b3ef6..7303dd5 100644
+--- a/rsl_rl/modules/student_teacher.py
++++ b/rsl_rl/modules/student_teacher.py
+@@ -31,6 +31,20 @@ class StudentTeacher(nn.Module):
+         noise_std_type: str = "scalar",
+         **kwargs: dict[str, Any],
+     ) -> None:
++        """初始化MLP版本的学生-教师网络（用于知识蒸馏）。
++
++        Args:
++            obs: 观测样例
++            obs_groups: 观测分组（policy为学生观测，teacher为教师特权观测）
++            num_actions: 动作空间维度
++            student_obs_normalization: 是否对学生输入归一化
++            teacher_obs_normalization: 是否对教师输入归一化
++            student_hidden_dims: 学生网络隐藏层维度
++            teacher_hidden_dims: 教师网络隐藏层维度
++            activation: 激活函数
++            init_noise_std: 初始动作噪声标准差
++            noise_std_type: 噪声类型
++        """
+         if kwargs:
+             print(
+                 "StudentTeacher.__init__ got unexpected arguments, which will be ignored: "
+@@ -93,24 +107,30 @@ class StudentTeacher(nn.Module):
+     def reset(
+         self, dones: torch.Tensor | None = None, hidden_states: tuple[HiddenState, HiddenState] = (None, None)
+     ) -> None:
++        """重置网络状态（MLP版本无需操作）。"""
+         pass
+ 
+     def forward(self) -> NoReturn:
++        """前向传播（未实现，请使用act/evaluate方法）。"""
+         raise NotImplementedError
+ 
+     @property
+     def action_mean(self) -> torch.Tensor:
++        """获取动作分布的均值。"""
+         return self.distribution.mean
+ 
+     @property
+     def action_std(self) -> torch.Tensor:
++        """获取动作分布的标准差。"""
+         return self.distribution.stddev
+ 
+     @property
+     def entropy(self) -> torch.Tensor:
++        """获取动作分布的熵。"""
+         return self.distribution.entropy().sum(dim=-1)
+ 
+     def _update_distribution(self, obs: TensorDict) -> None:
++        """根据学生网络输出更新动作分布。"""
+         # Compute mean
+         mean = self.student(obs)
+         # Compute standard deviation
+@@ -124,43 +144,52 @@ class StudentTeacher(nn.Module):
+         self.distribution = Normal(mean, std)
+ 
+     def act(self, obs: TensorDict) -> torch.Tensor:
++        """学生网络采样动作（训练时使用）。"""
+         obs = self.get_student_obs(obs)
+         obs = self.student_obs_normalizer(obs)
+         self._update_distribution(obs)
+         return self.distribution.sample()
+ 
+     def act_inference(self, obs: TensorDict) -> torch.Tensor:
++        """学生网络输出确定性动作（推理时使用）。"""
+         obs = self.get_student_obs(obs)
+         obs = self.student_obs_normalizer(obs)
+         return self.student(obs)
+ 
+     def evaluate(self, obs: TensorDict) -> torch.Tensor:
++        """教师网络输出动作（作为蒸馏目标，使用特权观测）。"""
+         obs = self.get_teacher_obs(obs)
+         obs = self.teacher_obs_normalizer(obs)
+         with torch.no_grad():
+             return self.teacher(obs)
+ 
+     def get_student_obs(self, obs: TensorDict) -> torch.Tensor:
++        """提取学生网络所需的观测。"""
+         obs_list = [obs[obs_group] for obs_group in self.obs_groups["policy"]]
+         return torch.cat(obs_list, dim=-1)
+ 
+     def get_teacher_obs(self, obs: TensorDict) -> torch.Tensor:
++        """提取教师网络所需的特权观测。"""
+         obs_list = [obs[obs_group] for obs_group in self.obs_groups["teacher"]]
+         return torch.cat(obs_list, dim=-1)
+ 
+     def get_hidden_states(self) -> tuple[HiddenState, HiddenState]:
++        """获取隐藏状态（MLP版本返回None）。"""
+         return None, None
+ 
+     def detach_hidden_states(self, dones: torch.Tensor | None = None) -> None:
++        """分离隐藏状态（MLP版本无需操作）。"""
+         pass
+ 
+     def train(self, mode: bool = True) -> None:
++        """设置训练模式（教师网络始终保持eval模式）。"""
+         super().train(mode)
+         # Make sure teacher is in eval mode
+         self.teacher.eval()
+         self.teacher_obs_normalizer.eval()
+ 
+     def update_normalization(self, obs: TensorDict) -> None:
++        """更新学生观测归一化器的统计量。"""
+         if self.student_obs_normalization:
+             student_obs = self.get_student_obs(obs)
+             self.student_obs_normalizer.update(student_obs)
+diff --git a/rsl_rl/modules/student_teacher_recurrent.py b/rsl_rl/modules/student_teacher_recurrent.py
+index d5a0f1f..f3dcca4 100644
+--- a/rsl_rl/modules/student_teacher_recurrent.py
++++ b/rsl_rl/modules/student_teacher_recurrent.py
+@@ -36,6 +36,24 @@ class StudentTeacherRecurrent(nn.Module):
+         teacher_recurrent: bool = False,
+         **kwargs: dict[str, Any],
+     ) -> None:
++        """初始化RNN版本的学生-教师网络（用于部分可观测环境的知识蒸馏）。
++
++        Args:
++            obs: 观测样例
++            obs_groups: 观测分组
++            num_actions: 动作空间维度
++            student_obs_normalization: 是否对学生输入归一化
++            teacher_obs_normalization: 是否对教师输入归一化
++            student_hidden_dims: 学生MLP隐藏层维度
++            teacher_hidden_dims: 教师MLP隐藏层维度
++            activation: 激活函数
++            init_noise_std: 初始动作噪声标准差
++            noise_std_type: 噪声类型
++            rnn_type: RNN类型（lstm/gru）
++            rnn_hidden_dim: RNN隐藏层维度
++            rnn_num_layers: RNN层数
++            teacher_recurrent: 教师网络是否也使用RNN
++        """
+         if "rnn_hidden_size" in kwargs:
+             warnings.warn(
+                 "The argument `rnn_hidden_size` is deprecated and will be removed in a future version. "
+@@ -113,26 +131,32 @@ class StudentTeacherRecurrent(nn.Module):
+     def reset(
+         self, dones: torch.Tensor | None = None, hidden_states: tuple[HiddenState, HiddenState] = (None, None)
+     ) -> None:
++        """重置RNN隐藏状态（episode结束时调用）。"""
+         self.memory_s.reset(dones, hidden_states[0])
+         if self.teacher_recurrent:
+             self.memory_t.reset(dones, hidden_states[1])
+ 
+     def forward(self) -> NoReturn:
++        """前向传播（未实现，请使用act/evaluate方法）。"""
+         raise NotImplementedError
+ 
+     @property
+     def action_mean(self) -> torch.Tensor:
++        """获取动作分布的均值。"""
+         return self.distribution.mean
+ 
+     @property
+     def action_std(self) -> torch.Tensor:
++        """获取动作分布的标准差。"""
+         return self.distribution.stddev
+ 
+     @property
+     def entropy(self) -> torch.Tensor:
++        """获取动作分布的熵。"""
+         return self.distribution.entropy().sum(dim=-1)
+ 
+     def _update_distribution(self, obs: TensorDict) -> None:
++        """根据学生网络输出更新动作分布。"""
+         # Compute mean
+         mean = self.student(obs)
+         # Compute standard deviation
+@@ -146,6 +170,7 @@ class StudentTeacherRecurrent(nn.Module):
+         self.distribution = Normal(mean, std)
+ 
+     def act(self, obs: TensorDict) -> torch.Tensor:
++        """学生网络采样动作（训练时使用）。"""
+         obs = self.get_student_obs(obs)
+         obs = self.student_obs_normalizer(obs)
+         out_mem = self.memory_s(obs).squeeze(0)
+@@ -153,12 +178,14 @@ class StudentTeacherRecurrent(nn.Module):
+         return self.distribution.sample()
+ 
+     def act_inference(self, obs: TensorDict) -> torch.Tensor:
++        """学生网络输出确定性动作（推理时使用）。"""
+         obs = self.get_student_obs(obs)
+         obs = self.student_obs_normalizer(obs)
+         out_mem = self.memory_s(obs).squeeze(0)
+         return self.student(out_mem)
+ 
+     def evaluate(self, obs: TensorDict) -> torch.Tensor:
++        """教师网络输出动作（作为蒸馏目标）。"""
+         obs = self.get_teacher_obs(obs)
+         obs = self.teacher_obs_normalizer(obs)
+         with torch.no_grad():
+@@ -168,31 +195,37 @@ class StudentTeacherRecurrent(nn.Module):
+             return self.teacher(obs)
+ 
+     def get_student_obs(self, obs: TensorDict) -> torch.Tensor:
++        """提取学生网络所需的观测。"""
+         obs_list = [obs[obs_group] for obs_group in self.obs_groups["policy"]]
+         return torch.cat(obs_list, dim=-1)
+ 
+     def get_teacher_obs(self, obs: TensorDict) -> torch.Tensor:
++        """提取教师网络所需的特权观测。"""
+         obs_list = [obs[obs_group] for obs_group in self.obs_groups["teacher"]]
+         return torch.cat(obs_list, dim=-1)
+ 
+     def get_hidden_states(self) -> tuple[HiddenState, HiddenState]:
++        """获取学生和教师的RNN隐藏状态。"""
+         if self.teacher_recurrent:
+             return self.memory_s.hidden_state, self.memory_t.hidden_state
+         else:
+             return self.memory_s.hidden_state, None
+ 
+     def detach_hidden_states(self, dones: torch.Tensor | None = None) -> None:
++        """分离隐藏状态的计算图（用于截断BPTT）。"""
+         self.memory_s.detach_hidden_state(dones)
+         if self.teacher_recurrent:
+             self.memory_t.detach_hidden_state(dones)
+ 
+     def train(self, mode: bool = True) -> None:
++        """设置训练模式（教师网络始终保持eval模式）。"""
+         super().train(mode)
+         # Make sure teacher is in eval mode
+         self.teacher.eval()
+         self.teacher_obs_normalizer.eval()
+ 
+     def update_normalization(self, obs: TensorDict) -> None:
++        """更新学生观测归一化器的统计量。"""
+         if self.student_obs_normalization:
+             student_obs = self.get_student_obs(obs)
+             self.student_obs_normalizer.update(student_obs)
+diff --git a/rsl_rl/networks/mlp.py b/rsl_rl/networks/mlp.py
+index f01a757..a53935f 100644
+--- a/rsl_rl/networks/mlp.py
++++ b/rsl_rl/networks/mlp.py
+@@ -13,43 +13,40 @@ from rsl_rl.utils import resolve_nn_activation
+ 
+ 
+ class MLP(nn.Sequential):
+-    """Multi-layer perceptron.
++    """多层感知机（MLP）。
+ 
+-    The MLP network is a sequence of linear layers and activation functions. The last layer is a linear layer that
+-    outputs the desired dimension unless the last activation function is specified.
++    MLP网络由一系列线性层和激活函数组成。最后一层是线性层，输出指定维度，除非指定了最后一层的激活函数。
+ 
+-    It provides additional conveniences:
+-    - If the hidden dimensions have a value of ``-1``, the dimension is inferred from the input dimension.
+-    - If the output dimension is a tuple, the output is reshaped to the desired shape.
++    额外功能：
++    - 如果隐藏层维度为 ``-1``，则从输入维度推断。
++    - 如果输出维度是元组，则输出会被reshape为指定形状。
+     """
+ 
+     def __init__(
+         self,
+         input_dim: int,
+-        output_dim: int | tuple[int] | list[int],
++        output_dim: int | tuple[int] | list[int], #只能接受三种类型中的一种
+         hidden_dims: tuple[int] | list[int],
+         activation: str = "elu",
+         last_activation: str | None = None,
+     ) -> None:
+-        """Initialize the MLP.
+-
++        """
+         Args:
+-            input_dim: Dimension of the input.
+-            output_dim: Dimension of the output.
+-            hidden_dims: Dimensions of the hidden layers. A value of ``-1`` indicates that the dimension should be
+-                inferred from the input dimension.
+-            activation: Activation function.
+-            last_activation: Activation function of the last layer. None results in a linear last layer.
++            input_dim: 输入维度
++            output_dim: 输出维度
++            hidden_dims: 隐藏层维度列表，值为 ``-1`` 表示使用输入维度
++            activation: 激活函数类型
++            last_activation: 最后一层的激活函数，None表示线性输出
+         """
+         super().__init__()
+ 
+-        # Resolve activation functions
++        # 解析激活函数
+         activation_mod = resolve_nn_activation(activation)
+         last_activation_mod = resolve_nn_activation(last_activation) if last_activation is not None else None
+-        # Resolve number of hidden dims if they are -1
++        # 处理隐藏层维度，将-1替换为输入维度
+         hidden_dims_processed = [input_dim if dim == -1 else dim for dim in hidden_dims]
+ 
+-        # Create layers sequentially
++        # 按顺序创建网络层
+         layers = []
+         layers.append(nn.Linear(input_dim, hidden_dims_processed[0]))
+         layers.append(activation_mod)
+@@ -58,51 +55,48 @@ class MLP(nn.Sequential):
+             layers.append(nn.Linear(hidden_dims_processed[layer_index], hidden_dims_processed[layer_index + 1]))
+             layers.append(activation_mod)
+ 
+-        # Add last layer
++        # 添加输出层
+         if isinstance(output_dim, int):
+             layers.append(nn.Linear(hidden_dims_processed[-1], output_dim))
+         else:
+-            # Compute the total output dimension
++            # 计算总输出维度
+             total_out_dim = reduce(lambda x, y: x * y, output_dim)
+-            # Add a layer to reshape the output to the desired shape
++            # 添加reshape层将输出变换为指定形状
+             layers.append(nn.Linear(hidden_dims_processed[-1], total_out_dim))
+             layers.append(nn.Unflatten(dim=-1, unflattened_size=output_dim))
+ 
+-        # Add last activation function if specified
++        # 如果指定了最后一层激活函数则添加
+         if last_activation_mod is not None:
+             layers.append(last_activation_mod)
+ 
+-        # Register the layers
++        # 注册所有网络层
+         for idx, layer in enumerate(layers):
+             self.add_module(f"{idx}", layer)
+ 
++    # 
+     def init_weights(self, scales: float | tuple[float]) -> None:
+-        """Initialize the weights of the MLP.
++        """初始化MLP的权重。
+ 
+         Args:
+-            scales: Scale factor for the weights.
++            scales: 权重的缩放因子
+         """
+ 
++        # 内部函数
+         def get_scale(idx: int) -> float:
+-            """Get the scale factor for the weights of the MLP.
+-
++            """获取指定层的权重缩放因子。
+             Args:
+-                idx: Index of the layer.
++                idx: 层索引
+             """
+             return scales[idx] if isinstance(scales, (list, tuple)) else scales
+ 
+-        # Initialize the weights
++        # 初始化权重
+         for idx, module in enumerate(self):
+             if isinstance(module, nn.Linear):
+                 nn.init.orthogonal_(module.weight, gain=get_scale(idx))
+                 nn.init.zeros_(module.bias)
+ 
++    # 前向传播
+     def forward(self, x: torch.Tensor) -> torch.Tensor:
+-        """Forward pass of the MLP.
+-
+-        Args:
+-            x: Input tensor.
+-        """
+         for layer in self:
+             x = layer(x)
+         return x

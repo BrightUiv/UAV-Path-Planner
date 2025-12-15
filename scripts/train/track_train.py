@@ -27,7 +27,7 @@ def main():
     gs.init(logging_level="warning")
 
     # ========== 创建日志目录 ==========
-    timestamp = datetime.now().strftime("%Y-%m-%d_%H:%M:%S")
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     log_dir = f"logs/track_rl/track_{timestamp}"
     if os.path.exists(log_dir):
         shutil.rmtree(log_dir)
@@ -50,7 +50,7 @@ def main():
     with open("config/track_rl/rl_env.yaml", "r", encoding="utf-8") as file:
         rl_config = yaml.load(file, Loader=yaml.FullLoader)
 
-    # 飞行控制配置：PID参数、电机参数等
+    # 飞行控制配置 flight.yml：PID参数、电机参数等
     with open("config/track_rl/flight.yaml", "r", encoding="utf-8") as file:
         flight_config = yaml.load(file, Loader=yaml.FullLoader)
 
@@ -77,8 +77,6 @@ def main():
     # OnPolicyRunner：来自rsl_rl库，封装了PPO算法和ActorCritic网络
     runner = OnPolicyRunner(track_task, train_config, log_dir, device="cuda:0")
     
-    # 可选：加载预训练模型继续训练
-    # runner.load("logs/track_rl/track_2025-10-15_00:49:51/model_5900.pt")
     
     # 开始训练，max_iterations从配置文件读取（默认5000次）
     runner.learn(num_learning_iterations=train_config["max_iterations"], init_at_random_ep_len=True)
